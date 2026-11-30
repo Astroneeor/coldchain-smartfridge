@@ -45,7 +45,7 @@ direct download fails. Browsers block it from `https` pages.
 1. Hold **BOOT** for 3 s while the box is running to turn on its Wi-Fi.
 2. Join `BOX-XXXX`. The default password is `coldchain`. **It is public: change `AP_PASSWORD` in
    `firmware/ColdChainBox/config.h` before real use.**
-3. Open `http://192.168.4.1`. This also sets the box's clock.
+3. Open `http://192.168.4.1` for live temperatures. This also sets the box's clock.
 4. Download the CSV and open it in the app, then set the trip's start and end.
 
 ## Data format
@@ -54,13 +54,13 @@ direct download fails. Browsers block it from `https` pages.
 
 ```
 # device=BOX-0042,log_id=9f3a11c0,fw=0.1,interval_s=120,low_c=2.0,high_c=8.0
-seq,utc,t1,t2,t3,batt_v,state
-1,2026-11-20T08:00:00Z,4.31,4.12,4.40,4.48,NORMAL
-2,2026-11-20T08:02:00Z,4.33,,4.38,4.48,ALARM
+seq,utc,t1,t2,t3,batt_v,state,clock
+1,2026-11-20T08:00:00Z,4.31,4.12,4.40,4.48,NORMAL,ok
+2,2026-11-20T08:02:00Z,4.33,,4.38,4.48,ALARM,ok
 ```
 
 - `log_id` changes whenever the log is cleared. `seq` goes up by 1 per reading.
-- An empty temperature means the sensor didn't answer. `batt_v` and `state` are optional.
+- An empty temperature means the sensor didn't answer. `batt_v`, `state` and `clock` are optional.
 - Excursion: any sensor out of range or missing, until 2 readings in a row are in range. Gaps longer
   than twice the interval count as unmonitored.
 - The app's side of the format is `src/core/csv.ts`; the box's is `firmware/ColdChainBox/csv_format.h`.
@@ -85,11 +85,15 @@ GitHub Actions runs the unit tests, type checks and builds for all three parts o
 
 ## Known issues
 
-- **Timestamps are wrong after a power loss or reset** until a phone opens the box's page. There is
-  no RTC, so the clock restarts from the firmware's build time. Readings from different runs can
-  overlap, and the app's graphs and durations for them can be wrong.
-- **An acknowledged alarm does not re-alarm** if a sensor then drops out.
-- **The screen is only set up at boot**, so it can stay blank if it wakes slowly. Press EN/RST.
+- **The newest firmware is untested on hardware.** Live data, clock correction, screen recovery and
+  re-alarming pass unit and browser tests, but have not been run on a board yet.
+- **There is no RTC, so the clock is lost on every reset.** Opening the box's page, or **Download from
+  box** in the Expo app, sets it and corrects that run's earlier readings. Until then rows are marked
+  `est` and continue from the last saved time. A run that ends before the clock is set can't be
+  corrected, and the apps don't show the `est` mark yet.
+- **Logs recorded by older firmware can have wrong, overlapping times.**
+- **The apps pick a trip's readings by box and time, not by log**, so readings with wrong times can mix
+  into a trip. There is no button to delete a box's readings.
 - **Anyone on the box's Wi-Fi** can read or clear its log. There is no login.
 - The battery isn't measured, and TPL5110 power gating isn't implemented.
 - No cloud sync. Trips stay on the device that imported them, for one year.

@@ -91,6 +91,7 @@ export class Store {
         `INSERT OR IGNORE INTO readings (device, log_id, seq, utc, t1, t2, t3, batt_v, state)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
+      const fix = await this.db.prepareAsync('UPDATE readings SET utc = ? WHERE device = ? AND log_id = ? AND seq = ? AND utc <> ?');
       try {
         for (const r of readings) {
           const out = await stmt.executeAsync([header.device, header.logId, r.seq, r.utc, r.t[0], r.t[1], r.t[2], r.battV, r.state]);
@@ -100,10 +101,12 @@ export class Store {
             if (res.lastNewUtc === null || r.utc > res.lastNewUtc) res.lastNewUtc = r.utc;
           } else {
             res.alreadyHad++;
+            await fix.executeAsync([r.utc, header.device, header.logId, r.seq, r.utc]); // the box corrected its clock
           }
         }
       } finally {
         await stmt.finalizeAsync();
+        await fix.finalizeAsync();
       }
     });
     return res;

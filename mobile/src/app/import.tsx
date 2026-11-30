@@ -71,6 +71,14 @@ export default function ImportScreen() {
       const timer = setTimeout(() => ctl.abort(), 15000);
       let res: Response;
       try {
+        // Set the box's clock first: it corrects this run's times before we download them.
+        // Best effort, so an older box still works.
+        if (/\/log\.csv(\?.*)?$/.test(url)) {
+          await fetch(url.replace(/\/log\.csv(\?.*)?$/, '/time'), {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' },
+            body: String(Math.floor(Date.now() / 1000)), signal: ctl.signal,
+          }).catch(() => undefined);
+        }
         res = await fetch(url, { signal: ctl.signal });
       } catch {
         throw new Error("couldn't reach the box. Check that this phone is connected to the box's Wi-Fi.");

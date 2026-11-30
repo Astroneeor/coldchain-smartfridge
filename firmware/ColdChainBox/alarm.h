@@ -19,6 +19,13 @@ inline const char* stateName(BoxState s) {
   }
 }
 
+/** Bit i set = sensor i is missing. */
+inline uint8_t missingMask(const float* t, int n) {
+  uint8_t m = 0;
+  for (int i = 0; i < n; i++) if (std::isnan(t[i])) m |= 1 << i;
+  return m;
+}
+
 inline bool isOutOfRange(const float* t, int n, float lowC, float highC) {
   for (int i = 0; i < n; i++) {
     if (std::isnan(t[i]) || t[i] < lowC || t[i] > highC) return true;
@@ -29,10 +36,15 @@ inline bool isOutOfRange(const float* t, int n, float lowC, float highC) {
 struct AlarmMachine {
   BoxState state = BoxState::NORMAL;
   uint8_t inStreak = 0;
+  uint8_t missing = 0;       // sensors missing at the last reading
+  uint8_t ackedMissing = 0;  // sensors already missing when the alarm was acknowledged
 
-  BoxState onReading(bool outOfRange) {
+  BoxState onReading(bool outOfRange, uint8_t missingNow = 0) {
+    missing = missingNow;
     if (outOfRange) {
       inStreak = 0;
+      // A sensor that drops out after the acknowledgement is a new problem: alarm again.
+      if (state == BoxState::ACKED && (missingNow & ~ackedMissing)) state = BoxState::ALARM;
       if (state == BoxState::NORMAL || state == BoxState::RECOVERED) state = BoxState::ALARM;
       return state;
     }
@@ -57,6 +69,7 @@ struct AlarmMachine {
   bool acknowledge() {
     if (state != BoxState::ALARM) return false;
     state = BoxState::ACKED;
+    ackedMissing = missing;
     return true;
   }
 

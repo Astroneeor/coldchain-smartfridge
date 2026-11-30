@@ -57,11 +57,33 @@ static void test_csv_header_and_rows() {
   const int64_t t0 = parseTime("2026-11-20T08:00:00Z");
   float t[3] = {4.314f, 4.12f, 4.4f};
   formatRow(buf, sizeof buf, 1, t0, t, 4.48f, BoxState::NORMAL);
-  TEST_ASSERT_EQUAL_STRING("1,2026-11-20T08:00:00Z,4.31,4.12,4.40,4.48,NORMAL", buf);
+  TEST_ASSERT_EQUAL_STRING("1,2026-11-20T08:00:00Z,4.31,4.12,4.40,4.48,NORMAL,ok", buf);
 
   float t2[3] = {4.33f, NAN, -0.5f};
   formatRow(buf, sizeof buf, 2, t0 + 120, t2, NAN, BoxState::ALARM);
-  TEST_ASSERT_EQUAL_STRING("2,2026-11-20T08:02:00Z,4.33,,-0.50,,ALARM", buf);
+  TEST_ASSERT_EQUAL_STRING("2,2026-11-20T08:02:00Z,4.33,,-0.50,,ALARM,ok", buf);
+}
+
+static void test_realarm_when_sensor_drops_after_ack() {
+  AlarmMachine m;
+  m.onReading(true, 0);
+  m.acknowledge();
+  TEST_ASSERT_EQUAL(BoxState::ACKED, m.onReading(true, 0));
+  TEST_ASSERT_EQUAL(BoxState::ALARM, m.onReading(true, 0b100));
+  m.acknowledge();
+  TEST_ASSERT_EQUAL(BoxState::ACKED, m.onReading(true, 0b100));  // already acknowledged
+  TEST_ASSERT_EQUAL(BoxState::ALARM, m.onReading(true, 0b110));
+}
+
+static void test_retime() {
+  char b[200];
+  TEST_ASSERT_TRUE(retimeRow("7,2026-11-30T16:28:00Z,22.9,,25.1,,ALARM,est", 7, 21600, b, sizeof b));
+  TEST_ASSERT_EQUAL_STRING("7,2026-11-30T22:28:00Z,22.9,,25.1,,ALARM,ok", b);
+  TEST_ASSERT_FALSE(retimeRow("6,2026-11-30T16:28:00Z,1,1,1,,ALARM,est", 7, 60, b, sizeof b));  // earlier run
+  TEST_ASSERT_FALSE(retimeRow("8,2026-11-30T16:28:00Z,1,1,1,,ALARM,ok", 7, 60, b, sizeof b));
+  TEST_ASSERT_FALSE(retimeRow("8,2026-11-30T16:28:00Z,1,1,1,,ALARM", 7, 60, b, sizeof b));      // old format
+  TEST_ASSERT_FALSE(retimeRow("seq,utc,t1", 0, 60, b, sizeof b));
+  TEST_ASSERT_FALSE(retimeRow("# device=X", 0, 60, b, sizeof b));
 }
 
 static void test_parse_time() {
@@ -79,6 +101,8 @@ int main() {
   RUN_TEST(test_relapse_during_recovery);
   RUN_TEST(test_acknowledge);
   RUN_TEST(test_csv_header_and_rows);
+  RUN_TEST(test_realarm_when_sensor_drops_after_ack);
+  RUN_TEST(test_retime);
   RUN_TEST(test_parse_time);
   return UNITY_END();
 }

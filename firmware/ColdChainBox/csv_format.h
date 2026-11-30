@@ -4,11 +4,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include "alarm.h"
 
 constexpr int SENSOR_COUNT = 3;
-constexpr const char* CSV_COLUMNS = "seq,utc,t1,t2,t3,batt_v,state";
+constexpr const char* CSV_COLUMNS = "seq,utc,t1,t2,t3,batt_v,state,clock";  // clock: ok, or est = time not known for sure
 
 /** "# device=BOX-1A2B,log_id=9f3a11c0,fw=0.1,interval_s=120,low_c=2.0,high_c=8.0" */
 inline int formatHeader(char* buf, size_t n, const char* device, const char* logId, const char* fw,
@@ -26,7 +28,8 @@ inline void formatUtc(char* buf, size_t n, int64_t epoch) {
 }
 
 /** "12,2026-11-20T08:22:00Z,4.31,,4.40,4.48,ALARM"  (NAN -> empty cell) */
-inline int formatRow(char* buf, size_t n, uint32_t seq, int64_t epoch, const float* t, float battV, BoxState s) {
+inline int formatRow(char* buf, size_t n, uint32_t seq, int64_t epoch, const float* t, float battV, BoxState s,
+                     bool clockOk = true) {
   char utc[24];
   formatUtc(utc, sizeof utc, epoch);
   char cells[SENSOR_COUNT + 1][12];
@@ -36,8 +39,8 @@ inline int formatRow(char* buf, size_t n, uint32_t seq, int64_t epoch, const flo
   }
   if (std::isnan(battV)) cells[SENSOR_COUNT][0] = '\0';
   else snprintf(cells[SENSOR_COUNT], sizeof cells[SENSOR_COUNT], "%.2f", battV);
-  return snprintf(buf, n, "%lu,%s,%s,%s,%s,%s,%s", (unsigned long)seq, utc, cells[0], cells[1], cells[2],
-                  cells[SENSOR_COUNT], stateName(s));
+  return snprintf(buf, n, "%lu,%s,%s,%s,%s,%s,%s,%s", (unsigned long)seq, utc, cells[0], cells[1], cells[2],
+                  cells[SENSOR_COUNT], stateName(s), clockOk ? "ok" : "est");
 }
 
 /** Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm). */
@@ -61,4 +64,24 @@ inline int64_t parseTime(const char* s) {
   char extra;
   if (sscanf(s, "%lld%c", &e, &extra) == 1 && e > 1577836800LL) return e;  // after 2020
   return -1;
+}
+
+/**
+ * Once the real time is known, shifts a row written earlier in this run (seq >= minSeq, clock
+ * "est") by `delta` seconds and marks it "ok". `line` has no line ending. Returns false if the
+ * row doesn't need changing.
+ */
+inline bool retimeRow(const char* line, uint32_t minSeq, int64_t delta, char* out, size_t n) {
+  char* end;
+  const unsigned long rowSeq = strtoul(line, &end, 10);
+  if (end == line || *end != ',' || rowSeq < minSeq) return false;
+  const size_t len = strlen(line);
+  if (len < 4 || strcmp(line + len - 4, ",est") != 0) return false;
+  const char* rest = strchr(end + 1, ',');
+  const int64_t old = parseTime(end + 1);
+  if (!rest || old < 0) return false;
+  char utc[24];
+  formatUtc(utc, sizeof utc, old + delta);
+  snprintf(out, n, "%lu,%s%.*s,ok", rowSeq, utc, (int)(len - 4 - (rest - line)), rest);
+  return true;
 }

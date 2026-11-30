@@ -36,6 +36,15 @@ describe('Store', () => {
     expect(s.readings('BOX-0042', 0, Date.now())).toHaveLength(one.readings.length + two.readings.length);
   });
 
+  it('accepts corrected times for readings it already has', async () => {
+    const s = await Store.open();
+    const sim = simulateLog({ hours: 1, gap: false, seed: 4 });
+    await s.importLog(sim);
+    const moved = sim.readings.map((r) => ({ ...r, utc: r.utc + 3600_000 }));
+    expect((await s.importLog({ header: sim.header, readings: moved })).added).toBe(0);
+    expect(s.deviceRange(sim.header.device)!.first).toBe(moved[0].utc);
+  });
+
   it('saves, edits and deletes trips, and reads only readings in the window', async () => {
     const s = await Store.open();
     const sim = simulateLog({ hours: 10, gap: false, seed: 5 });

@@ -24,16 +24,18 @@
  *
  * CSV format (must match the app, see ../../README.md)
  *   # device=BOX-4C1C,log_id=297e50b6,fw=0.1,interval_s=120,low_c=2.0,high_c=8.0
- *   seq,utc,t1,t2,t3,batt_v,state
- *   1,2026-11-25T22:12:25Z,22.67,22.87,23.19,,ALARM
+ *   seq,utc,t1,t2,t3,batt_v,state,clock
+ *   1,2026-11-25T22:12:25Z,22.67,22.87,23.19,,ALARM,ok
  *   - seq counts up by 1 per reading. The app uses it to skip readings it already has.
  *   - log_id is a new random ID whenever the log is cleared, so the app never mixes two logs.
  *   - an empty temperature = that sensor didn't answer. batt_v is empty until a divider is wired.
+ *   - clock is "est" if the real time wasn't known. Those rows are corrected once it's set, as long
+ *     as the box hasn't restarted in between.
  *
  * What survives a power cut
  *   The log file, seq, log_id and the alarm state (kept in NVS "Preferences").
- *   NOT the clock: without an RTC the time restarts from the firmware's build time until a
- *   phone opens the Wi-Fi page or someone types "t <time>" in the console.
+ *   NOT the clock: without an RTC it continues from the last saved time (so runs never overlap, but
+ *   time spent off is missing) until a phone opens the Wi-Fi page, the app downloads the log, or someone types "t <time>" in the console.
  *
  * Building
  *   Arduino IDE: board "ESP32 Dev Module", partition scheme "Default 4MB with spiffs".
@@ -76,6 +78,8 @@ static AlarmMachine alarmSm;
 static bool sensorFound[SENSOR_COUNT];
 static bool rtcPresent = false;
 static bool clockValid = false;
+static uint32_t bootFirstSeq = 1;     // first seq written since this boot
+static uint32_t saveErrors = 0;       // readings that could not be written since boot
 static bool wifiOn = false;
 static uint32_t lastWebActivity = 0;  // millis() of the last web request (for auto Wi-Fi off)
 static uint32_t nextReadingAt = 0;    // millis() when the next reading is due
@@ -92,6 +96,49 @@ static void setClock(int64_t epoch) {
   settimeofday(&tv, nullptr);
   if (rtcPresent) rtc.adjust(DateTime((uint32_t)epoch));
   clockValid = true;
+  prefs.putLong64("lastUtc", epoch);
+}
+
+// The first time the real time is learned, fix the rows this run already wrote. Copies the log to
+// a temporary file and swaps it in only if every byte was written, so a failure keeps the original.
+static void retimeLog(int64_t delta) {
+  static const char* TMP = "/log.tmp";
+  if (seq < bootFirstSeq) return;
+  File in = LittleFS.open(LOG_PATH, "r");
+  if (!in) return;
+  if (LittleFS.totalBytes() - LittleFS.usedBytes() < in.size() + 16384) {
+    Serial.println("!! Not enough space to correct earlier times");
+    in.close();
+    return;
+  }
+  File out = LittleFS.open(TMP, "w");
+  bool ok = (bool)out;
+  int fixed = 0;
+  char line[200], fixedLine[200];
+  while (ok && in.available()) {
+    size_t n = in.readBytesUntil('\n', line, sizeof line - 1);
+    if (n == sizeof line - 1) { ok = false; break; }  // not a line we wrote
+    while (n && line[n - 1] == '\r') n--;
+    line[n] = '\0';
+    const char* w = line;
+    if (retimeRow(line, bootFirstSeq, delta, fixedLine, sizeof fixedLine)) { w = fixedLine; fixed++; }
+    ok = out.println(w) == strlen(w) + 2;
+  }
+  in.close();
+  if (out) out.close();
+  if (ok) ok = LittleFS.rename(TMP, LOG_PATH);
+  if (!ok) LittleFS.remove(TMP);
+  Serial.printf("%s %d earlier reading(s)\n", ok ? "Corrected the time of" : "!! Could not correct", fixed);
+}
+
+static void drawScreen();
+
+static void learnTime(int64_t epoch) {
+  const bool first = !clockValid;
+  const int64_t delta = epoch - nowUtc();
+  setClock(epoch);
+  if (first) retimeLog(delta);
+  drawScreen();
 }
 
 static void clockBegin() {
@@ -102,14 +149,18 @@ static void clockBegin() {
     clockValid = true;
     return;
   }
-  // No RTC, or it lost power: start from the firmware build time until someone sets it.
+  // No RTC, or it lost power: continue just after the last saved reading (or the build time, if
+  // that's later) until someone sets the clock. Rows are marked "est" until then.
   static const char* months = "JanFebMarAprMayJunJulAugSepOctNovDec";
   char mon[4] = {0};
   int d, y, h, mi, s;
   sscanf(__DATE__, "%3s %d %d", mon, &d, &y);
   sscanf(__TIME__, "%d:%d:%d", &h, &mi, &s);
   int m = (strstr(months, mon) - months) / 3 + 1;
-  timeval tv = {(time_t)(daysFromCivil(y, m, d) * 86400 + h * 3600 + mi * 60 + s), 0};
+  int64_t start = daysFromCivil(y, m, d) * 86400 + h * 3600 + mi * 60 + s;
+  const int64_t last = prefs.getLong64("lastUtc", 0);
+  if (last + LOG_INTERVAL_S > start) start = last + LOG_INTERVAL_S;
+  timeval tv = {(time_t)start, 0};
   settimeofday(&tv, nullptr);
   clockValid = false;
 }
@@ -220,9 +271,26 @@ static void drawScreen() {
   oled.display();
 }
 
+static bool oledAnswers() {
+  mainBus.beginTransmission(OLED_ADDR);
+  return mainBus.endTransmission() == 0;
+}
+
+// Sends the screen its setup again. Safe to repeat: the library keeps its frame buffer. Run at boot,
+// when a missing screen comes back, and before every reading, because a short power dip blanks the
+// screen without it ever looking missing.
 static void oledBegin() {
-  oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR, false, false);
-  if (!oledOk) Serial.println("OLED not found");
+  const bool was = oledOk;
+  oledOk = oledAnswers() && oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR, false, false);
+  if (oledOk != was) Serial.println(oledOk ? "Screen answering" : "!! Screen not answering (check power, GND, SDA, SCL)");
+}
+
+// Every 2 s from loop().
+static void oledCheck() {
+  const bool here = oledAnswers();
+  if (here == oledOk) return;
+  oledBegin();
+  drawScreen();
 }
 
 static float readBattery() {
@@ -233,11 +301,19 @@ static float readBattery() {
 #endif
 }
 
+static void saveAlarm() {
+  prefs.putUChar("state", (uint8_t)alarmSm.state);
+  prefs.putUChar("streak", alarmSm.inStreak);
+  prefs.putUChar("missing", alarmSm.missing);
+  prefs.putUChar("ackMiss", alarmSm.ackedMissing);
+}
+
 // ---------- log file ----------
 // Starts a fresh /log.csv with a new random log_id and seq back to 0.
 static void newLog() {
   snprintf(logId, sizeof logId, "%08lx", (unsigned long)esp_random());
   seq = 0;
+  bootFirstSeq = 1;
   alarmSm = AlarmMachine();
   File f = LittleFS.open(LOG_PATH, "w");
   char buf[160];
@@ -247,8 +323,7 @@ static void newLog() {
   f.close();
   prefs.putString("logId", logId);
   prefs.putUInt("seq", seq);
-  prefs.putUChar("state", (uint8_t)alarmSm.state);
-  prefs.putUChar("streak", 0);
+  saveAlarm();
   Serial.printf("Started a new log (log_id=%s)\n", logId);
 }
 
@@ -264,6 +339,9 @@ static void logBegin() {
   seq = prefs.getUInt("seq", 0);
   alarmSm.state = (BoxState)prefs.getUChar("state", 0);
   alarmSm.inStreak = prefs.getUChar("streak", 0);
+  alarmSm.missing = prefs.getUChar("missing", 0);
+  alarmSm.ackedMissing = prefs.getUChar("ackMiss", 0);
+  bootFirstSeq = seq + 1;
 }
 
 static size_t logFree() { return LittleFS.totalBytes() - LittleFS.usedBytes(); }
@@ -283,25 +361,32 @@ static void updateLed() {
 // ---------- one reading ----------
 // Read sensors -> update alarm -> append CSV line -> save state -> LED / buzzer / screen.
 static void takeReading() {
+  oledBegin();
   float t[SENSOR_COUNT];
   readTemps(t);
   float batt = readBattery();
-  BoxState st = alarmSm.onReading(isOutOfRange(t, SENSOR_COUNT, LOW_C, HIGH_C));
+  BoxState st = alarmSm.onReading(isOutOfRange(t, SENSOR_COUNT, LOW_C, HIGH_C), missingMask(t, SENSOR_COUNT));
   int64_t utc = nowUtc();
 
   char line[96];
-  formatRow(line, sizeof line, seq + 1, utc, t, batt, st);
+  formatRow(line, sizeof line, seq + 1, utc, t, batt, st, clockValid);
   if (logFree() < 4096) {  // ~1.4 MB partition is about 9 trips of 80 h
+    saveErrors++;
     Serial.println("!! Flash is full, reading NOT saved. Download the log, then clear it.");
   } else {
     File f = LittleFS.open(LOG_PATH, "a");
-    f.println(line);
-    f.close();
-    seq++;
-    prefs.putUInt("seq", seq);
+    const bool saved = f && f.println(line) == strlen(line) + 2;
+    if (f) f.close();
+    if (saved) {
+      seq++;
+      prefs.putUInt("seq", seq);
+      prefs.putLong64("lastUtc", utc);
+    } else {
+      saveErrors++;
+      Serial.println("!! Could not write the reading to flash");
+    }
   }
-  prefs.putUChar("state", (uint8_t)alarmSm.state);
-  prefs.putUChar("streak", alarmSm.inStreak);
+  saveAlarm();
   memcpy(lastT, t, sizeof lastT);
   lastUtc = utc;
 
@@ -314,6 +399,7 @@ static void takeReading() {
 // ---------- Wi-Fi + web page ----------
 // Routes:  GET  /             the page in page.h
 //          GET  /log.csv      the log (add ?dl=1 to download as a file)
+//          GET  /live.json    reads the sensors right now; nothing is saved to the log
 //          GET  /status.json  device, state, last reading, clock
 //          POST /time         body = epoch seconds; sets the clock (the page does this on open)
 //          POST /clear        start a new log
@@ -324,7 +410,7 @@ static void sendCors() {
 }
 
 static String statusJson() {
-  char buf[400];
+  char buf[640];
   char utc[24];
   formatUtc(utc, sizeof utc, lastUtc);
   auto num = [](float v, char* o) { if (std::isnan(v)) strcpy(o, "null"); else snprintf(o, 12, "%.2f", v); };
@@ -333,10 +419,12 @@ static String statusJson() {
   snprintf(buf, sizeof buf,
            "{\"device\":\"%s\",\"log_id\":\"%s\",\"fw\":\"%s\",\"readings\":%lu,\"state\":\"%s\","
            "\"clock_ok\":%s,\"now\":%lld,\"last_utc\":\"%s\",\"last\":[%s,%s,%s],"
-           "\"interval_s\":%d,\"low_c\":%.1f,\"high_c\":%.1f,\"flash_free\":%u}",
+           "\"interval_s\":%d,\"low_c\":%.1f,\"high_c\":%.1f,\"flash_free\":%u,"
+           "\"uptime_s\":%lu,\"next_s\":%ld,\"save_errors\":%lu}",
            deviceId, logId, FW_VERSION, (unsigned long)seq, stateName(alarmSm.state),
            clockValid ? "true" : "false", (long long)nowUtc(), lastUtc ? utc : "",
-           a, b, c, LOG_INTERVAL_S, LOW_C, HIGH_C, (unsigned)logFree());
+           a, b, c, LOG_INTERVAL_S, LOW_C, HIGH_C, (unsigned)logFree(),
+           (unsigned long)(millis() / 1000), (long)((int32_t)(nextReadingAt - millis()) / 1000), (unsigned long)saveErrors);
   return String(buf);
 }
 
@@ -349,6 +437,20 @@ static void webBegin() {
     lastWebActivity = millis();
     sendCors();
     server.send(200, "application/json", statusJson());
+  });
+  server.on("/live.json", HTTP_GET, [] {
+    lastWebActivity = millis();
+    float t[SENSOR_COUNT];
+    readTemps(t);
+    String v = "[";
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+      if (i) v += ",";
+      v += std::isnan(t[i]) ? String("null") : String(t[i], 2);
+    }
+    sendCors();
+    server.send(200, "application/json",
+                "{\"live\":" + v + "],\"alarm\":" + (isOutOfRange(t, SENSOR_COUNT, LOW_C, HIGH_C) ? "true" : "false") +
+                    ",\"status\":" + statusJson() + "}");
   });
   server.on("/log.csv", HTTP_GET, [] {
     lastWebActivity = millis();
@@ -371,7 +473,7 @@ static void webBegin() {
     if (t < 0) { server.send(400, "text/plain", "bad time"); return; }
     int64_t drift = t - nowUtc();
     if (!clockValid || drift > 2 || drift < -2) {
-      setClock(t);
+      learnTime(t);
       Serial.printf("Clock set from phone (was off by %llds)\n", (long long)drift);
     }
     server.send(200, "application/json", statusJson());
@@ -432,7 +534,7 @@ static void handleButton() {
     if (!holdFired && now - downAt > 40) {  // debounce
       if (alarmSm.acknowledge()) {
         Serial.println("Alarm acknowledged");
-        prefs.putUChar("state", (uint8_t)alarmSm.state);
+        saveAlarm();
         updateLed();
         drawScreen();
       }
@@ -448,6 +550,9 @@ static void printStatus() {
   Serial.printf("clock %s (%s)  rtc %s\n", utc, clockValid ? "set" : "NOT SET: use t <time>", rtcPresent ? "found" : "not found");
   Serial.printf("readings %lu  state %s  interval %ds  flash free %u bytes\n", (unsigned long)seq,
                 stateName(alarmSm.state), LOG_INTERVAL_S, (unsigned)logFree());
+  Serial.printf("uptime %lus  next reading in %lds  save errors %lu  last reset reason %d\n", (unsigned long)(millis() / 1000),
+                (long)((int32_t)(nextReadingAt - millis()) / 1000), (unsigned long)saveErrors, (int)esp_reset_reason());
+  Serial.printf("screen %s\n", oledAnswers() ? "answering" : "NOT answering");
   Serial.printf("wifi %s\n", wifiOn ? "on" : "off");
   printSensorMap();
 }
@@ -489,14 +594,14 @@ static void handleSerial() {
     else if (cmd == "a") {
       bool ok = alarmSm.acknowledge();
       Serial.println(ok ? "Alarm acknowledged" : "No active alarm");
-      prefs.putUChar("state", (uint8_t)alarmSm.state);
+      saveAlarm();
       updateLed();
       drawScreen();
     }
     else if (cmd.startsWith("t ")) {
       int64_t t = parseTime(cmd.substring(2).c_str());
       if (t < 0) Serial.println("Bad time. Example: t 2026-11-25T14:00:00Z");
-      else { setClock(t); Serial.println("Clock set"); }
+      else { learnTime(t); Serial.println("Clock set"); }
     } else if (cmd == "x yes") { newLog(); takeReading(); }
     else if (cmd == "x") Serial.println("Type \"x yes\" to clear the log");
     else if (cmd.length()) printHelp();
@@ -542,6 +647,11 @@ void loop() {
     server.handleClient();
     digitalWrite(PIN_LED, (millis() / 250) % 2);  // fast blink = Wi-Fi on
     if (millis() - lastWebActivity > WIFI_IDLE_OFF_MS && WiFi.softAPgetStationNum() == 0) wifiStop();
+  }
+  static uint32_t lastOledCheck = 0;
+  if (millis() - lastOledCheck >= 2000) {
+    lastOledCheck = millis();
+    oledCheck();
   }
   if ((int32_t)(millis() - nextReadingAt) >= 0) {  // overflow-safe "time is up" check
     takeReading();

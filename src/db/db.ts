@@ -123,6 +123,8 @@ export class Store {
           if (result.lastNewUtc === null || r.utc > result.lastNewUtc) result.lastNewUtc = r.utc;
         } else {
           result.alreadyHad++;
+          // The box may have corrected this reading's time since the last import.
+          this.db.run('UPDATE readings SET utc = ? WHERE device = ? AND log_id = ? AND seq = ?', [r.utc, header.device, header.logId, r.seq]);
         }
       }
       stmt.free();
