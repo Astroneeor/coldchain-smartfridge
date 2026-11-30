@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules/
+dist/
+.pio/
+.expo/
+.vite/
+*.tsbuildinfo
+
+# Flash images can contain saved Wi-Fi passwords. Never commit them.
+firmware/backup/
+*.bin
+
+# Secrets and signing keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.p8
+*.p12
+
+# Logs, test output, editor and OS files
+*.log
+test-results/
+playwright-report/
+.vscode/
+.idea/
+.DS_Store
+.claude/settings.local.json

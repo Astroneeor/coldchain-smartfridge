@@ -1,0 +1,84 @@
+#include <unity.h>
+#include <cstring>
+#include "alarm.h"
+#include "csv_format.h"
+
+void setUp() {}
+void tearDown() {}
+
+static void test_out_of_range() {
+  float ok[3] = {4, 4, 4};
+  float hot[3] = {4, 8.1f, 4};
+  float cold[3] = {1.9f, 4, 4};
+  float missing[3] = {4, NAN, 4};
+  float edge[3] = {2.0f, 8.0f, 5};
+  TEST_ASSERT_FALSE(isOutOfRange(ok, 3, 2, 8));
+  TEST_ASSERT_TRUE(isOutOfRange(hot, 3, 2, 8));
+  TEST_ASSERT_TRUE(isOutOfRange(cold, 3, 2, 8));
+  TEST_ASSERT_TRUE(isOutOfRange(missing, 3, 2, 8));
+  TEST_ASSERT_FALSE(isOutOfRange(edge, 3, 2, 8));
+}
+
+static void test_alarm_needs_two_in_range_reads() {
+  AlarmMachine m;
+  TEST_ASSERT_EQUAL(BoxState::NORMAL, m.onReading(false));
+  TEST_ASSERT_EQUAL(BoxState::ALARM, m.onReading(true));
+  TEST_ASSERT_EQUAL(BoxState::RECOVERED, m.onReading(false));
+  TEST_ASSERT_EQUAL(BoxState::NORMAL, m.onReading(false));
+}
+
+static void test_relapse_during_recovery() {
+  AlarmMachine m;
+  m.onReading(true);
+  m.onReading(false);
+  TEST_ASSERT_EQUAL(BoxState::ALARM, m.onReading(true));
+  TEST_ASSERT_EQUAL(BoxState::RECOVERED, m.onReading(false));
+}
+
+static void test_acknowledge() {
+  AlarmMachine m;
+  TEST_ASSERT_FALSE(m.acknowledge());  // nothing to ack
+  m.onReading(true);
+  TEST_ASSERT_TRUE(m.shouldChirp());
+  TEST_ASSERT_TRUE(m.acknowledge());
+  TEST_ASSERT_FALSE(m.shouldChirp());
+  TEST_ASSERT_TRUE(m.ledOn());
+  TEST_ASSERT_EQUAL(BoxState::ACKED, m.onReading(true));   // still out, stays acked
+  TEST_ASSERT_EQUAL(BoxState::ACKED, m.onReading(false));
+  TEST_ASSERT_EQUAL(BoxState::NORMAL, m.onReading(false));
+  TEST_ASSERT_FALSE(m.ledOn());
+}
+
+static void test_csv_header_and_rows() {
+  char buf[160];
+  formatHeader(buf, sizeof buf, "BOX-1A2B", "9f3a11c0", "0.1", 120, 2.0f, 8.0f);
+  TEST_ASSERT_EQUAL_STRING("# device=BOX-1A2B,log_id=9f3a11c0,fw=0.1,interval_s=120,low_c=2.0,high_c=8.0", buf);
+
+  const int64_t t0 = parseTime("2026-11-20T08:00:00Z");
+  float t[3] = {4.314f, 4.12f, 4.4f};
+  formatRow(buf, sizeof buf, 1, t0, t, 4.48f, BoxState::NORMAL);
+  TEST_ASSERT_EQUAL_STRING("1,2026-11-20T08:00:00Z,4.31,4.12,4.40,4.48,NORMAL", buf);
+
+  float t2[3] = {4.33f, NAN, -0.5f};
+  formatRow(buf, sizeof buf, 2, t0 + 120, t2, NAN, BoxState::ALARM);
+  TEST_ASSERT_EQUAL_STRING("2,2026-11-20T08:02:00Z,4.33,,-0.50,,ALARM", buf);
+}
+
+static void test_parse_time() {
+  TEST_ASSERT_EQUAL_INT64(1795615200LL, parseTime("2026-11-25T14:00:00Z"));
+  TEST_ASSERT_EQUAL_INT64(1795615200LL, parseTime("1795615200"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseTime("yesterday"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseTime("2026-13-01T00:00:00Z"));
+  TEST_ASSERT_EQUAL_INT64(1709164800LL, parseTime("2024-02-29T00:00:00Z"));  // leap day
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_out_of_range);
+  RUN_TEST(test_alarm_needs_two_in_range_reads);
+  RUN_TEST(test_relapse_during_recovery);
+  RUN_TEST(test_acknowledge);
+  RUN_TEST(test_csv_header_and_rows);
+  RUN_TEST(test_parse_time);
+  return UNITY_END();
+}
