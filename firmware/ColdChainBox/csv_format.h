@@ -85,3 +85,18 @@ inline bool retimeRow(const char* line, uint32_t minSeq, int64_t delta, char* ou
   snprintf(out, n, "%lu,%s%.*s,ok", rowSeq, utc, (int)(len - 4 - (rest - line)), rest);
   return true;
 }
+
+/**
+ * Feed every log line in order. Afterwards `start` is the seq of the first row of the unbroken run of
+ * "est" rows at the end of the log (0 = the last row has a known time). A reset (e.g. a Wi-Fi brownout)
+ * starts a new boot but the estimated clock carries on from the last saved time, so every row in that run
+ * is off by about the same amount and can be corrected together.
+ */
+inline void trackEstRun(const char* line, uint32_t& start) {
+  char* end;
+  const unsigned long rowSeq = strtoul(line, &end, 10);
+  if (end == line || *end != ',') return;  // header, column names
+  const size_t len = strlen(line);
+  if (len < 4 || strcmp(line + len - 4, ",est") != 0) start = 0;
+  else if (!start) start = (uint32_t)rowSeq;
+}

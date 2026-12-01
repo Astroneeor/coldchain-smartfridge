@@ -86,6 +86,18 @@ static void test_retime() {
   TEST_ASSERT_FALSE(retimeRow("# device=X", 0, 60, b, sizeof b));
 }
 
+static void test_est_run() {
+  uint32_t start = 0;
+  const char* rows[] = {"# device=X", "seq,utc,t1", "1,2026-11-30T16:28:00Z,1,1,1,,ALARM,est", "2,2026-11-30T16:30:00Z,1,1,1,,ALARM,ok",
+                        "3,2026-12-01T00:01:00Z,1,1,1,,ALARM,est", "4,2026-12-01T00:03:00Z,1,1,1,,ALARM,est"};
+  for (const char* r : rows) trackEstRun(r, start);
+  TEST_ASSERT_EQUAL_UINT32(3, start);  // the unbroken run at the end, not the older one
+  trackEstRun("5,2026-12-01T05:47:00Z,1,1,1,,ALARM,ok", start);
+  TEST_ASSERT_EQUAL_UINT32(0, start);  // last row has a known time: nothing to correct
+  trackEstRun("6,2026-12-01T05:49:00Z,1,1,1,,ALARM", start);  // old format, no clock column
+  TEST_ASSERT_EQUAL_UINT32(0, start);
+}
+
 static void test_parse_time() {
   TEST_ASSERT_EQUAL_INT64(1795615200LL, parseTime("2026-11-25T14:00:00Z"));
   TEST_ASSERT_EQUAL_INT64(1795615200LL, parseTime("1795615200"));
@@ -103,6 +115,7 @@ int main() {
   RUN_TEST(test_csv_header_and_rows);
   RUN_TEST(test_realarm_when_sensor_drops_after_ack);
   RUN_TEST(test_retime);
+  RUN_TEST(test_est_run);
   RUN_TEST(test_parse_time);
   return UNITY_END();
 }

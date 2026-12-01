@@ -108,6 +108,20 @@ details.card[open] > summary { margin-bottom: 8px; }
 .btn.small { min-height: 34px; padding: 0 10px; font-size: 0.85rem; }
 .btn.link { border: 0; background: none; color: var(--accent); padding: 0; min-height: 36px; }
 .top .btn.small { min-height: 38px; }
+.top-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.top-actions .btn { white-space: nowrap; }
+
+.live-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.live-head h2 { margin: 0; }
+.live-temps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0; }
+.live-temps.stale { opacity: 0.5; }
+.live-tile { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 6px; border-radius: 10px; background: var(--bg); text-align: center; }
+.live-tile.out { background: var(--bad-bg); }
+.live-tile b { font-size: 1.9rem; line-height: 1.15; letter-spacing: -0.01em; }
+.live-tile b small { font-size: 0.9rem; font-weight: 600; color: var(--muted); }
+.live-tile.out b { color: var(--bad); }
+.live-name { font-size: 0.8rem; font-weight: 650; }
+.live-where { font-size: 0.78rem; color: var(--muted); }
 
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .row.end { justify-content: flex-end; }

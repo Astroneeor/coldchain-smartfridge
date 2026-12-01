@@ -29,8 +29,8 @@
  *   - seq counts up by 1 per reading. The app uses it to skip readings it already has.
  *   - log_id is a new random ID whenever the log is cleared, so the app never mixes two logs.
  *   - an empty temperature = that sensor didn't answer. batt_v is empty until a divider is wired.
- *   - clock is "est" if the real time wasn't known. Those rows are corrected once it's set, as long
- *     as the box hasn't restarted in between.
+ *   - clock is "est" if the real time wasn't known. Those rows are corrected once it's set, including
+ *     rows from before a restart (the estimated clock carries on across it, so they share one offset).
  *
  * What survives a power cut
  *   The log file, seq, log_id and the alarm state (kept in NVS "Preferences").
@@ -99,12 +99,25 @@ static void setClock(int64_t epoch) {
   prefs.putLong64("lastUtc", epoch);
 }
 
-// The first time the real time is learned, fix the rows this run already wrote. Copies the log to
-// a temporary file and swaps it in only if every byte was written, so a failure keeps the original.
+// The first time the real time is learned, fix the rows written since the clock was last known. That
+// includes rows from before a reset (the estimated clock carries on across it), not just this boot's.
+// Copies the log to a temporary file and swaps it in only if every byte was written, so a failure
+// keeps the original.
 static void retimeLog(int64_t delta) {
   static const char* TMP = "/log.tmp";
-  if (seq < bootFirstSeq) return;
   File in = LittleFS.open(LOG_PATH, "r");
+  if (!in) return;
+  uint32_t minSeq = 0;  // first row of the unbroken "est" run at the end of the log
+  char line[200], fixedLine[200];
+  while (in.available()) {
+    size_t n = in.readBytesUntil('\n', line, sizeof line - 1);
+    while (n && line[n - 1] == '\r') n--;
+    line[n] = '\0';
+    trackEstRun(line, minSeq);
+  }
+  in.close();
+  if (!minSeq) return;
+  in = LittleFS.open(LOG_PATH, "r");
   if (!in) return;
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < in.size() + 16384) {
     Serial.println("!! Not enough space to correct earlier times");
@@ -114,14 +127,13 @@ static void retimeLog(int64_t delta) {
   File out = LittleFS.open(TMP, "w");
   bool ok = (bool)out;
   int fixed = 0;
-  char line[200], fixedLine[200];
   while (ok && in.available()) {
     size_t n = in.readBytesUntil('\n', line, sizeof line - 1);
     if (n == sizeof line - 1) { ok = false; break; }  // not a line we wrote
     while (n && line[n - 1] == '\r') n--;
     line[n] = '\0';
     const char* w = line;
-    if (retimeRow(line, bootFirstSeq, delta, fixedLine, sizeof fixedLine)) { w = fixedLine; fixed++; }
+    if (retimeRow(line, minSeq, delta, fixedLine, sizeof fixedLine)) { w = fixedLine; fixed++; }
     ok = out.println(w) == strlen(w) + 2;
   }
   in.close();

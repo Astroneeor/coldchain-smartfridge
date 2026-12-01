@@ -45,7 +45,12 @@ direct download fails. Browsers block it from `https` pages.
 1. Hold **BOOT** for 3 s while the box is running to turn on its Wi-Fi.
 2. Join `BOX-XXXX`. The default password is `coldchain`. **It is public: change `AP_PASSWORD` in
    `firmware/ColdChainBox/config.h` before real use.**
-3. Open `http://192.168.4.1` for live temperatures. This also sets the box's clock.
+3. Open `http://192.168.4.1` for live temperatures, or use **Live** in the web app / **Live temperatures**
+   in the Expo app (both read `GET /live.json` every 2 s; nothing is saved to the log). Any of these
+   also sets the box's clock if it isn't set. On a laptop, run the web app locally
+   (`npm run dev`, or `npm run build && npm run preview`) so it's served over `http`: browsers block an
+   `https`-hosted copy from talking to the box. The phone app needs no such step. In Expo Go the
+   direct connection may be blocked (see above); use a development build.
 4. Download the CSV and open it in the app, then set the trip's start and end.
 
 ## Data format
@@ -88,9 +93,10 @@ GitHub Actions runs the unit tests, type checks and builds for all three parts o
 - **The newest firmware is untested on hardware.** Live data, clock correction, screen recovery and
   re-alarming pass unit and browser tests, but have not been run on a board yet.
 - **There is no RTC, so the clock is lost on every reset.** Opening the box's page, or **Download from
-  box** in the Expo app, sets it and corrects that run's earlier readings. Until then rows are marked
-  `est` and continue from the last saved time. A run that ends before the clock is set can't be
-  corrected, and the apps don't show the `est` mark yet.
+  box** in the Expo app, sets it and corrects the earlier readings, including ones from before a
+  restart. Until then rows are marked `est` and continue from the last saved time. A run that ends
+  before the clock is set can't be corrected, and the apps don't show the `est` mark yet. **Fitting a
+  DS3231 RTC is the real fix** (already supported in the firmware).
 - **Logs recorded by older firmware can have wrong, overlapping times.**
 - **The apps pick a trip's readings by box and time, not by log**, so readings with wrong times can mix
   into a trip. There is no button to delete a box's readings.

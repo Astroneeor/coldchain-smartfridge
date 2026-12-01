@@ -24,6 +24,7 @@ export default function TripsScreen() {
             When a box arrives, get its log over the box's Wi-Fi. You can also try the app with a simulated box.
           </T>
           <Button kind="primary" title="Get data from box" onPress={() => router.push('/import')} />
+          <Button title="Live temperatures" onPress={() => router.push('/live')} />
         </View>
       </Screen>
     );
@@ -32,6 +33,7 @@ export default function TripsScreen() {
   return (
     <Screen>
       <Button kind="primary" title="Get data from box" onPress={() => router.push('/import')} />
+      <Button title="Live temperatures" onPress={() => router.push('/live')} />
       <T muted small>Trips are kept on this device for one year.</T>
       {trips.map(({ trip, a }) => (
         <Pressable

@@ -19,6 +19,7 @@ export default function RootLayout() {
       >
         <Stack.Screen name="index" options={{ title: 'Cold-chain trips' }} />
         <Stack.Screen name="import" options={{ title: 'Get data from box' }} />
+        <Stack.Screen name="live" options={{ title: 'Live temperatures' }} />
         <Stack.Screen name="trip/[id]" options={{ title: 'Trip' }} />
         <Stack.Screen name="trip/edit" options={{ title: 'Set the trip' }} />
       </Stack>

@@ -123,6 +123,7 @@ export default function ImportScreen() {
           style={[styles.input, { color: c.text, borderColor: c.line, backgroundColor: c.bg }]}
         />
         <Button kind="primary" title="Download from box" onPress={fromBox} busy={busy === 'box'} disabled={!!busy} />
+        <Button title="See live temperatures instead" onPress={() => router.push('/live')} disabled={!!busy} />
       </Card>
 
       <Card>
